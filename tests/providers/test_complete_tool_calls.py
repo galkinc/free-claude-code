@@ -12,11 +12,13 @@ from free_claude_code.api.response_streams import (
 from free_claude_code.core.anthropic.stream_contracts import parse_sse_text
 from free_claude_code.core.chat_completions.request import ChatRequest
 from free_claude_code.core.gemini import GeminiRequest
+from free_claude_code.core.json_types import JsonObject
 from free_claude_code.core.reasoning import ReasoningPolicy
 from tests.api.test_tool_call_buffer import _response
 from tests.providers.test_chat_translated_transport import _tool_names
 from tests.providers.test_history_transports import _events_for, _harness
 from tests.providers.test_native_tool_arguments import tool_events
+from tests.wire_payload import object_array, object_payload, string_payload
 
 
 @pytest.mark.asyncio
@@ -25,8 +27,8 @@ from tests.providers.test_native_tool_arguments import tool_events
     "name,fragments", [("Read", ("Re", "ad")), ("foofoo", ("foo", "foo"))]
 )
 async def test_parallel_name_fragments_wait_for_source_completion(
-    wire, name, fragments
-):
+    wire: str, name: str, fragments: tuple[str, ...]
+) -> None:
     template = _events_for("chat")[0]
     deltas = [
         {
@@ -96,7 +98,7 @@ async def test_parallel_name_fragments_wait_for_source_completion(
 
 
 @pytest.mark.asyncio
-async def test_incomplete_response_item_never_becomes_a_complete_message_tool():
+async def test_incomplete_response_item_never_becomes_a_complete_message_tool() -> None:
     events = deepcopy(tool_events("responses", '{"path":'))
     for event in events:
         item = event.get("item")
@@ -104,9 +106,13 @@ async def test_incomplete_response_item_never_becomes_a_complete_message_tool():
             item["status"] = "incomplete"
     terminal = events[-1]
     terminal["type"] = "response.incomplete"
-    terminal["response"]["status"] = "incomplete"
-    terminal["response"]["incomplete_details"] = {"reason": "max_output_tokens"}
-    terminal["response"]["output"][0]["status"] = "incomplete"
+    object_payload(terminal["response"])["status"] = "incomplete"
+    object_payload(terminal["response"])["incomplete_details"] = {
+        "reason": "max_output_tokens"
+    }
+    object_array(object_payload(terminal["response"])["output"])[0]["status"] = (
+        "incomplete"
+    )
     async with _harness("responses", lambda _: (200, events), max_attempts=1) as (
         send,
         _,
@@ -126,13 +132,15 @@ async def test_incomplete_response_item_never_becomes_a_complete_message_tool():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("wire", ["messages", "responses", "chat", "gemini"])
-async def test_completed_response_call_survives_an_earlier_unfinished_call(wire):
+async def test_completed_response_call_survives_an_earlier_unfinished_call(
+    wire: str,
+) -> None:
     original = tool_events("responses", "{}")
-    first = deepcopy(original[1]["item"])
+    first = deepcopy(object_payload(original[1]["item"]))
     first.update(
         id="fc_abandoned", call_id="call_abandoned", status="in_progress", arguments=""
     )
-    second = deepcopy(original[1]["item"])
+    second = deepcopy(object_payload(original[1]["item"]))
     second.update(
         id="fc_ready", call_id="call_ready", status="completed", arguments="{}"
     )
@@ -148,7 +156,7 @@ async def test_completed_response_call_survives_an_earlier_unfinished_call(wire)
         {
             "type": "response.failed",
             "response": {
-                **original[-1]["response"],
+                **object_payload(original[-1]["response"]),
                 "status": "failed",
                 "output": [first, second],
                 "error": {"code": "server_error", "message": "synthetic interruption"},
@@ -204,7 +212,7 @@ async def test_completed_response_call_survives_an_earlier_unfinished_call(wire)
                 )
                 wrap = gemini_sse_streaming_response
 
-            def unexpected(error):
+            def unexpected(error: BaseException):
                 raise error
 
             response = await wrap(
@@ -221,26 +229,31 @@ async def test_completed_response_call_survives_an_earlier_unfinished_call(wire)
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("with_trailer", [False, True])
-async def test_messages_wire_maps_empty_tool_calls_finish_to_end_turn(with_trailer):
+async def test_messages_wire_maps_empty_tool_calls_finish_to_end_turn(
+    with_trailer: bool,
+) -> None:
     # The end_turn assertion pins existing egress behaviour: final_stop_reason
     # already downgrades tool_use to end_turn when no tool block was emitted.
     # The new coverage is the completed_fields spy: telemetry must report the
     # aligned stop, and a repeated accounting trailer must not restore the raw
     # tool_calls finish.
+    from typing import Any
     from unittest.mock import patch
 
     from free_claude_code.providers.openai_chat.transport import _ChatAttempt
 
-    reported = []
+    reported: list[str | None] = []
     original = _ChatAttempt.completed_fields
 
-    def spy(self):
+    def spy(self: _ChatAttempt) -> dict[str, Any]:
         fields = original(self)
-        reported.append(fields["finish_reason"])
+        finish: str | None = fields["finish_reason"]
+        assert finish is None or isinstance(finish, str)
+        reported.append(finish)
         return fields
 
     template = _events_for("chat")[0]
-    events = [
+    events: list[JsonObject] = [
         {
             **template,
             "choices": [
@@ -286,18 +299,23 @@ async def test_messages_wire_maps_empty_tool_calls_finish_to_end_turn(with_trail
             finally:
                 await response.aclose()
     assert not any(
-        event.data.get("content_block", {}).get("type") == "tool_use"
+        object_payload(event.data.get("content_block") or {}).get("type") == "tool_use"
         for event in output
     )
     assert (
-        "".join(event.data.get("delta", {}).get("text", "") for event in output)
+        "".join(
+            string_payload(
+                object_payload(event.data.get("delta") or {}).get("text") or ""
+            )
+            for event in output
+        )
         == "done"
     )
     stop_reasons = [
-        event.data["delta"]["stop_reason"]
+        string_payload(object_payload(event.data["delta"])["stop_reason"])
         for event in output
         if event.event == "message_delta"
-        and event.data.get("delta", {}).get("stop_reason")
+        and object_payload(event.data.get("delta") or {}).get("stop_reason")
     ]
     assert stop_reasons == ["end_turn"]
     assert reported == ["stop"]

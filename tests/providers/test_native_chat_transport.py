@@ -1,13 +1,16 @@
 import json
+from typing import Any
 
 import pytest
 
 from free_claude_code.core.chat_completions.request import ChatRequest
+from free_claude_code.core.json_types import JsonObject, JsonValue
 from tests.providers.test_history_transports import _harness
+from tests.wire_payload import decode_object, object_array
 
 
 @pytest.mark.asyncio
-async def test_direct_chat_preserves_native_request_and_stream_through_sdk():
+async def test_direct_chat_preserves_native_request_and_stream_through_sdk() -> None:
     request = {
         "model": "native",
         "messages": [
@@ -31,7 +34,7 @@ async def test_direct_chat_preserves_native_request_and_stream_through_sdk():
         "extra_headers": {"x-native-extension": "body-value"},
         "stream": True,
     }
-    events = [
+    events: list[JsonObject] = [
         {
             "id": "native-id",
             "object": "chat.completion.chunk",
@@ -65,7 +68,7 @@ async def test_direct_chat_preserves_native_request_and_stream_through_sdk():
         assert chunks[-1] == "data: [DONE]\n\n"
 
 
-def _chunk(model, choices, **extra):
+def _chunk(model: str, choices: list[JsonObject], **extra: JsonValue) -> JsonObject:
     return {
         "id": "native-id",
         "object": "chat.completion.chunk",
@@ -76,7 +79,9 @@ def _chunk(model, choices, **extra):
     }
 
 
-async def _native_finishes(events, max_attempts=1):
+async def _native_finishes(
+    events: list[JsonObject], max_attempts: int = 1
+) -> tuple[list[JsonValue], list[str | None]]:
     from unittest.mock import patch
 
     from free_claude_code.providers.openai_chat.transport import _ChatAttempt
@@ -88,13 +93,15 @@ async def _native_finishes(events, max_attempts=1):
             "stream": True,
         }
     )
-    finishes = []
-    reported = []
+    finishes: list[JsonValue] = []
+    reported: list[str | None] = []
     original = _ChatAttempt.completed_fields
 
-    def spy(self):
+    def spy(self: _ChatAttempt) -> dict[str, Any]:
         fields = original(self)
-        reported.append(fields["finish_reason"])
+        finish: str | None = fields["finish_reason"]
+        assert finish is None or isinstance(finish, str)
+        reported.append(finish)
         return fields
 
     async with _harness("chat", lambda _: (200, events), max_attempts=max_attempts) as (
@@ -107,18 +114,21 @@ async def _native_finishes(events, max_attempts=1):
                 for frame in event.frames:
                     if not frame.startswith("data: ") or "[DONE]" in frame:
                         continue
-                    data = json.loads(frame.removeprefix("data: "))
+                    data = decode_object(frame.removeprefix("data: "))
                     finishes.extend(
-                        choice.get("finish_reason")
-                        for choice in data.get("choices", [])
-                        if choice.get("finish_reason") is not None
+                        finish
+                        for choice in object_array(data["choices"])
+                        for finish in (choice.get("finish_reason"),)
+                        if finish is not None
                     )
     return finishes, reported
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("with_trailer", [False, True])
-async def test_native_chat_empty_tool_calls_finish_is_relayed_as_stop(with_trailer):
+async def test_native_chat_empty_tool_calls_finish_is_relayed_as_stop(
+    with_trailer: bool,
+) -> None:
     events = [
         _chunk(
             "native",
@@ -147,7 +157,9 @@ async def test_native_chat_empty_tool_calls_finish_is_relayed_as_stop(with_trail
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("with_trailer", [False, True])
-async def test_native_chat_real_tool_call_keeps_tool_calls_finish(with_trailer):
+async def test_native_chat_real_tool_call_keeps_tool_calls_finish(
+    with_trailer: bool,
+) -> None:
     events = [
         _chunk(
             "native",
